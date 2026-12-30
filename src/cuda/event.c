@@ -162,6 +162,9 @@ static void begin_module_load(module_load_scope_t *scope, int attempts) {
  * size tells whether the current context's heap is backed: 1 if it is, 0 if
  * not, -1 if that cannot be told. */
 static int malloc_heap_backed(void) {
+    if (graph_capture_in_progress()) {
+        return -1;
+    }
     size_t now = 0;
     if (CUDA_OVERRIDE_CALL(cuda_library_entry, cuCtxGetLimit, &now,
                            CU_LIMIT_MALLOC_HEAP_SIZE) != CUDA_SUCCESS) {

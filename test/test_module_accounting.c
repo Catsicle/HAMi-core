@@ -4143,6 +4143,48 @@ static int test_ctx_set_limit_malloc_heap_first_launch(void) {
     return 0;
 }
 
+#if CUDA_VERSION >= 12000
+static int test_ctx_set_limit_malloc_heap_during_capture(void) {
+    REQUIRE(set_current_device_memory_limit(TEST_DEV, 512 * MIB) == 0);
+    reset_fake_libraries();
+    current_ctx = (CUcontext)(uintptr_t)0x39b;
+    fake_heap_limit = 8 * MIB;
+    fake_heap_used = 0;
+    uint64_t base = get_gpu_memory_usage(TEST_DEV);
+    REQUIRE(cuCtxSetLimit(CU_LIMIT_MALLOC_HEAP_SIZE, 72 * MIB) == CUDA_SUCCESS);
+    REQUIRE(get_gpu_memory_usage(TEST_DEV) == base + 64 * MIB);
+
+    CUlibrary l1 = NULL, l2 = NULL;
+    CUkernel k1 = NULL, k2 = NULL;
+    REQUIRE(cuLibraryLoadData(&l1, "cap_a", NULL, NULL, 0, NULL, NULL, 0) == CUDA_SUCCESS);
+    REQUIRE(cuLibraryLoadData(&l2, "cap_b", NULL, NULL, 0, NULL, NULL, 0) == CUDA_SUCCESS);
+    REQUIRE(cuLibraryGetKernel(&k1, l1, "touch") == CUDA_SUCCESS);
+    REQUIRE(cuLibraryGetKernel(&k2, l2, "touch") == CUDA_SUCCESS);
+
+    CUstream s = (CUstream)(uintptr_t)0x39b0;
+    REQUIRE(cuStreamBeginCapture_v2(s, CU_STREAM_CAPTURE_MODE_GLOBAL) == CUDA_SUCCESS);
+    int sets_before = ctx_set_limit_calls;
+    lib_first_use_size = 4 * MIB;
+    REQUIRE(cuLaunchKernel((CUfunction)k1, 1, 1, 1, 1, 1, 1, 0, s, NULL, NULL) == CUDA_SUCCESS);
+    REQUIRE(ctx_set_limit_calls == sets_before);
+
+    CUgraph g = NULL;
+    (void)cuStreamEndCapture(s, &g);
+
+    lib_first_use_size = 4 * MIB;
+    fake_launch_backs_heap = 1;
+    REQUIRE(cuLaunchKernel((CUfunction)k2, 1, 1, 1, 1, 1, 1, 0, NULL, NULL, NULL) == CUDA_SUCCESS);
+    REQUIRE(ctx_set_limit_calls > sets_before);
+    REQUIRE(fake_heap_used);
+    REQUIRE(library_charge() == 16 * MIB);
+    REQUIRE(cuLibraryUnload(l1) == CUDA_SUCCESS);
+    REQUIRE(cuLibraryUnload(l2) == CUDA_SUCCESS);
+    fake_nvml_used -= fake_heap_limit;
+    fake_heap_used = 0;
+    return 0;
+}
+#endif
+
 static int test_ctx_set_limit_charge(void) {
     CUcontext ctx = (CUcontext)(uintptr_t)0x300;
     current_ctx = ctx;
@@ -5357,6 +5399,10 @@ static int run_tests(void) {
                                      "green_context_keeps_its_charges");
     extra_fails += run_isolated_case(test_green_context_keeps_pending_first_use,
                                      "green_context_keeps_pending_first_use");
+#if CUDA_VERSION >= 12000
+    extra_fails += run_isolated_case(test_ctx_set_limit_malloc_heap_during_capture,
+                                     "ctx_set_limit_malloc_heap_during_capture");
+#endif
     REQUIRE(extra_fails == 0);
 
     return 0;
